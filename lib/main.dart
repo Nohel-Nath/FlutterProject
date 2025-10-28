@@ -129,26 +129,72 @@ class CustomGalleryPage extends StatefulWidget {
 
 class _CustomGalleryPageState extends State<CustomGalleryPage> {
   List<AssetEntity> _images = [];
-  bool _isLoading = true;
   List<AssetEntity> _selectedImages = [];
+  bool _isLoading = true;
+  bool _isMoreLoading = false;
+  int _currentPage = 0;
+  final int _pageSize = 50;
+  late ScrollController _scrollController;
 
   @override
   void initState() {
     super.initState();
+    _scrollController = ScrollController()..addListener(_scrollListener);
     _loadImages();
   }
 
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  // প্রথমবার load করার জন্য
   Future<void> _loadImages() async {
     final albums = await PhotoManager.getAssetPathList(
       onlyAll: true,
       type: RequestType.image,
     );
 
-    final media = await albums[0].getAssetListPaged(page: 0, size: 300);
+    final media = await albums[0].getAssetListPaged(
+      page: _currentPage,
+      size: _pageSize,
+    );
 
     setState(() {
-      _images = media;
+      _images.addAll(media);
       _isLoading = false;
+    });
+  }
+
+  // scroll listener
+  void _scrollListener() {
+    if (_scrollController.position.pixels >=
+        _scrollController.position.maxScrollExtent - 200) {
+      _loadMoreImages();
+    }
+  }
+
+  // lazy load
+  Future<void> _loadMoreImages() async {
+    if (_isMoreLoading) return;
+    setState(() => _isMoreLoading = true);
+
+    _currentPage++;
+
+    final albums = await PhotoManager.getAssetPathList(
+      onlyAll: true,
+      type: RequestType.image,
+    );
+
+    final media = await albums[0].getAssetListPaged(
+      page: _currentPage,
+      size: _pageSize,
+    );
+
+    setState(() {
+      _images.addAll(media);
+      _isMoreLoading = false;
     });
   }
 
@@ -193,10 +239,10 @@ class _CustomGalleryPageState extends State<CustomGalleryPage> {
           ? const Center(child: CircularProgressIndicator())
           : Stack(
               children: [
-                // GridView fills the screen, leaving space at bottom for button
                 Padding(
                   padding: const EdgeInsets.only(bottom: 10),
                   child: GridView.builder(
+                    controller: _scrollController,
                     padding: const EdgeInsets.all(4),
                     gridDelegate:
                         const SliverGridDelegateWithFixedCrossAxisCount(
@@ -256,22 +302,26 @@ class _CustomGalleryPageState extends State<CustomGalleryPage> {
                   ),
                 ),
 
-                // Download button fixed at bottom
                 Align(
                   alignment: Alignment.bottomCenter,
                   child: Padding(
                     padding: const EdgeInsets.symmetric(
-                        horizontal: 33.0, vertical: 40.0),
+                      horizontal: 33.0,
+                      vertical: 40.0,
+                    ),
                     child: ElevatedButton(
-                      onPressed:
-                      _selectedImages.isEmpty ? null : _onDonePressed,
+                      onPressed: _selectedImages.isEmpty
+                          ? null
+                          : _onDonePressed,
                       style: ElevatedButton.styleFrom(
                         backgroundColor: _selectedImages.isEmpty
                             ? Colors.grey[500]
                             : const Color(0xFF65FF81),
                         foregroundColor: Colors.black,
                         textStyle: const TextStyle(
-                            fontSize: 16, fontWeight: FontWeight.bold),
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
                         minimumSize: const Size(double.infinity, 50),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(44),
@@ -281,8 +331,26 @@ class _CustomGalleryPageState extends State<CustomGalleryPage> {
                     ),
                   ),
                 ),
+                if (_isMoreLoading)
+                  Positioned(
+                    bottom: 100,
+                    left: 0,
+                    right: 0,
+                    child: Center(
+                      child: Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: Colors.black54,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const CircularProgressIndicator(
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
               ],
-      ),
+            ),
     );
   }
 }
@@ -298,6 +366,7 @@ class SelectedImagesPage extends StatelessWidget {
       backgroundColor: Colors.white,
       appBar: AppBar(
         title: const Text("Selected Images"),
+        //automaticallyImplyLeading: false,
         backgroundColor: Colors.white,
         centerTitle: true,
       ),
