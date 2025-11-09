@@ -1,12 +1,22 @@
 import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'dart:typed_data';
 import 'dart:ui';
 import 'package:photo_manager/photo_manager.dart';
+import 'package:provider/provider.dart';
+import 'gallery_provider.dart';
+import 'selected_image_provider.dart';
 
 void main() {
-  runApp(const MyApp());
+  runApp(
+    MultiProvider(
+      providers: [
+        ChangeNotifierProvider(create: (_) => GalleryProvider()),
+        ChangeNotifierProvider(create: (_) => SelectedImagesProvider()),
+      ],
+      child: const MyApp(),
+    ),
+  );
 }
 
 class MyApp extends StatelessWidget {
@@ -128,19 +138,21 @@ class CustomGalleryPage extends StatefulWidget {
 }
 
 class _CustomGalleryPageState extends State<CustomGalleryPage> {
-  List<AssetEntity> _images = [];
-  List<AssetEntity> _selectedImages = [];
-  bool _isLoading = true;
-  bool _isMoreLoading = false;
-  int _currentPage = 0;
-  final int _pageSize = 50;
   late ScrollController _scrollController;
 
   @override
   void initState() {
     super.initState();
-    _scrollController = ScrollController()..addListener(_scrollListener);
-    _loadImages();
+    final provider = context.read<GalleryProvider>();
+    provider.loadImages();
+
+    _scrollController = ScrollController()
+      ..addListener(() {
+        if (_scrollController.position.pixels >=
+            _scrollController.position.maxScrollExtent - 200) {
+          provider.loadMoreImages();
+        }
+      });
   }
 
   @override
@@ -149,84 +161,31 @@ class _CustomGalleryPageState extends State<CustomGalleryPage> {
     super.dispose();
   }
 
-  // প্রথমবার load করার জন্য
-  Future<void> _loadImages() async {
-    final albums = await PhotoManager.getAssetPathList(
-      onlyAll: true,
-      type: RequestType.image,
-    );
-
-    final media = await albums[0].getAssetListPaged(
-      page: _currentPage,
-      size: _pageSize,
-    );
-
-    setState(() {
-      _images.addAll(media);
-      _isLoading = false;
-    });
-  }
-
-  // scroll listener
-  void _scrollListener() {
-    if (_scrollController.position.pixels >=
-        _scrollController.position.maxScrollExtent - 200) {
-      _loadMoreImages();
-    }
-  }
-
-  // lazy load
-  Future<void> _loadMoreImages() async {
-    if (_isMoreLoading) return;
-    setState(() => _isMoreLoading = true);
-
-    _currentPage++;
-
-    final albums = await PhotoManager.getAssetPathList(
-      onlyAll: true,
-      type: RequestType.image,
-    );
-
-    final media = await albums[0].getAssetListPaged(
-      page: _currentPage,
-      size: _pageSize,
-    );
-
-    setState(() {
-      _images.addAll(media);
-      _isMoreLoading = false;
-    });
-  }
-
-  void _toggleSelection(AssetEntity image) {
-    setState(() {
-      if (_selectedImages.contains(image)) {
-        _selectedImages.remove(image);
-      } else {
-        _selectedImages.add(image);
-      }
-    });
-  }
-
-  void _onDonePressed() async {
+  void _onDonePressed(BuildContext context) async {
+    final provider = context.read<GalleryProvider>();
     final paths = <String>[];
-    for (var img in _selectedImages) {
+    for (var img in provider.selectedImages) {
       final file = await img.file;
       if (file != null) paths.add(file.path);
     }
+
+    final selectedProvider = context.read<SelectedImagesProvider>();
+    selectedProvider.setSelectedPaths(paths);
 
     if (!mounted) return;
 
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (context) => SelectedImagesPage(selectedPaths: paths),
+        builder: (context) => SelectedImagesPage(),
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final provider = context.watch<GalleryProvider>();
+
     return Scaffold(
       backgroundColor: Colors.white,
       appBar: AppBar(
@@ -235,133 +194,125 @@ class _CustomGalleryPageState extends State<CustomGalleryPage> {
         centerTitle: true,
         iconTheme: const IconThemeData(color: Colors.black),
       ),
-      body: _isLoading
+      body: provider.isLoading
           ? const Center(child: CircularProgressIndicator())
           : Stack(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: GridView.builder(
-                    controller: _scrollController,
-                    padding: const EdgeInsets.all(4),
-                    gridDelegate:
-                        const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 4,
-                          crossAxisSpacing: 4,
-                          mainAxisSpacing: 4,
-                        ),
-                    itemCount: _images.length,
-                    itemBuilder: (context, index) {
-                      final image = _images[index];
-                      final isSelected = _selectedImages.contains(image);
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: GridView.builder(
+              controller: _scrollController,
+              padding: const EdgeInsets.all(4),
+              gridDelegate:
+              const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 4,
+                crossAxisSpacing: 4,
+                mainAxisSpacing: 4,
+              ),
+              itemCount: provider.images.length,
+              itemBuilder: (context, index) {
+                final image = provider.images[index];
+                final isSelected =
+                provider.selectedImages.contains(image);
 
-                      return FutureBuilder<Uint8List?>(
-                        future: image.thumbnailDataWithSize(
-                          const ThumbnailSize(200, 200),
-                        ),
-                        builder: (context, snapshot) {
-                          final bytes = snapshot.data;
-                          if (bytes == null) {
-                            return Container(color: Colors.grey[300]);
-                          }
+                return FutureBuilder<Uint8List?>(
+                  future: image.thumbnailDataWithSize(
+                    const ThumbnailSize(200, 200),
+                  ),
+                  builder: (context, snapshot) {
+                    final bytes = snapshot.data;
+                    if (bytes == null) {
+                      return Container(color: Colors.grey[300]);
+                    }
 
-                          return GestureDetector(
-                            onTap: () => _toggleSelection(image),
-                            child: Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                ClipRRect(
-                                  borderRadius: BorderRadius.circular(6),
-                                  child: Image.memory(bytes, fit: BoxFit.cover),
+                    return GestureDetector(
+                      onTap: () => provider.toggleSelection(image),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(6),
+                            child: Image.memory(bytes, fit: BoxFit.cover),
+                          ),
+                          if (isSelected)
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(6),
+                              child: BackdropFilter(
+                                filter: ImageFilter.blur(
+                                  sigmaX: 2,
+                                  sigmaY: 2,
                                 ),
-                                if (isSelected)
-                                  ClipRRect(
-                                    borderRadius: BorderRadius.circular(6),
-                                    child: BackdropFilter(
-                                      filter: ImageFilter.blur(
-                                        sigmaX: 2,
-                                        sigmaY: 2,
-                                      ),
-                                      child: Container(
-                                        color: Colors.black26,
-                                        alignment: Alignment.center,
-                                        child: const Icon(
-                                          Icons.check_circle,
-                                          color: Colors.tealAccent,
-                                          size: 30,
-                                        ),
-                                      ),
-                                    ),
+                                child: Container(
+                                  color: Colors.black26,
+                                  alignment: Alignment.center,
+                                  child: const Icon(
+                                    Icons.check_circle,
+                                    color: Colors.tealAccent,
+                                    size: 30,
                                   ),
-                              ],
+                                ),
+                              ),
                             ),
-                          );
-                        },
-                      );
-                    },
-                  ),
-                ),
-
-                Align(
-                  alignment: Alignment.bottomCenter,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 33.0,
-                      vertical: 40.0,
-                    ),
-                    child: ElevatedButton(
-                      onPressed: _selectedImages.isEmpty
-                          ? null
-                          : _onDonePressed,
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: _selectedImages.isEmpty
-                            ? Colors.grey[500]
-                            : const Color(0xFF65FF81),
-                        foregroundColor: Colors.black,
-                        textStyle: const TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                        ),
-                        minimumSize: const Size(double.infinity, 50),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(44),
-                        ),
+                        ],
                       ),
-                      child: const Text("Download"),
-                    ),
-                  ),
-                ),
-                if (_isMoreLoading)
-                  Positioned(
-                    bottom: 100,
-                    left: 0,
-                    right: 0,
-                    child: Center(
-                      child: Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: Colors.black54,
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: const CircularProgressIndicator(
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
+                    );
+                  },
+                );
+              },
             ),
+          ),
+          Align(
+            alignment: Alignment.bottomCenter,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 33.0,
+                vertical: 40.0,
+              ),
+              child: ElevatedButton(
+                onPressed: provider.selectedImages.isEmpty
+                    ? null
+                    : () => _onDonePressed(context),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: provider.selectedImages.isEmpty
+                      ? Colors.grey[500]
+                      : const Color(0xFF65FF81),
+                  foregroundColor: Colors.black,
+                  textStyle: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                  ),
+                  minimumSize: const Size(double.infinity, 50),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(44),
+                  ),
+                ),
+                child: const Text("Download"),
+              ),
+            ),
+          ),
+          if (provider.isMoreLoading)
+            const Positioned(
+              bottom: 100,
+              left: 0,
+              right: 0,
+              child: Center(
+                child: CircularProgressIndicator(color: Colors.black),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }
 
 class SelectedImagesPage extends StatelessWidget {
-  final List<String> selectedPaths;
 
-  const SelectedImagesPage({super.key, required this.selectedPaths});
+  const SelectedImagesPage({super.key});
 
   @override
   Widget build(BuildContext context) {
+    final provider = context.watch<SelectedImagesProvider>();
+    final selectedPaths = provider.selectedPaths;
     return Scaffold(
       backgroundColor: Colors.white,
       appBar: AppBar(
